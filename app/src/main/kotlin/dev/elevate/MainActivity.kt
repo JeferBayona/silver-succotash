@@ -70,7 +70,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            Elevate(viewModel()) { includeGps ->
+            Elevate(viewModel(), gpsPermission = {
+                permissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION))
+            }) { includeGps ->
                 val list = buildList {
                     if (includeGps) {
                         add(Manifest.permission.ACCESS_FINE_LOCATION)

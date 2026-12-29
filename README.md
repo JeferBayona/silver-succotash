@@ -2,6 +2,16 @@
 
 An offline Android field notebook for measuring vertical displacement. It supports Android 8.0 and later. The pressure sensor is the preferred source for short moves. An accepted vertical location fix is a coarse fallback. A phone with neither source shows no elevation.
 
+## Version 1.1 on a phone without a barometer
+
+1. Install the new debug APK over the previous debug build. Keep the old app installed to retain its history.
+2. In **Point to point** or **Precision**, tap **Enable precise GPS** if shown. Allow precise location while using the app. Leave Building mode for devices with a pressure sensor.
+3. Stand still in open sky away from walls and trees. Choose **Use 20-second GPS averaging** or Precision mode. Wait for a usable vertical fix.
+4. Tap **Set Reference Point**. Keep the phone still and uncovered until A locks. Move to B, hold it at the same height and tap **Measure Elevation**. The counter shows distinct fixes, with a short extension if the readings disagree.
+5. Read the rise, estimated ± uncertainty and explanation. **Live GPS quality** describes the current location solution. **Confidence** on the completed result assesses support for the direction of the rise. A small height change can remain unresolved even with good GPS reception. Check repeated readings before relying on a result.
+
+For GPS-only captures the app requests one position per second, then returns to the profile rate. Selecting High Precision is unnecessary for the faster endpoint sampling. The algorithm never classifies GPS-only measurements as Excellent. GPS cannot reliably measure small indoor height changes.
+
 ## Install and build
 
 Install the supplied debug APK on a test phone, or open the project root in Android Studio with Android Gradle Plugin 9.5 support. Use JDK 21, Android SDK Platform 37.2 and Build Tools 37.0.0. Install platform tools for adb. The wrapper pins Gradle 9.9.4 and verifies its distribution checksum. The first build needs Google Maven and Maven Central. The JVM integration tests also download a Robolectric Android runtime.
@@ -18,9 +28,9 @@ Use gradlew.bat on Windows. Connected tests require an unlocked phone or emulato
 
 1. Open the sliders at the top right. Choose display units, sampling profile and a 5–30 second endpoint window. For unequal phone heights enter both before setting A. Enter a measured **horizontal** run for a short slope. Empty run uses the positions at A and B. Clear a previous run when it no longer applies.
 2. Precise location is optional and off initially. Enable it outdoors for coordinates, slope estimates and absolute reference. Grant activity recognition for step events and notification permission for visible tracking controls on supported releases. Building mode disables location acquisition. No background location permission is requested.
-3. Select a mode in the dashboard menu. Hold the pressure vent clear of hands and clothing, keep the device still at A, then tap **Set Reference Point**. The window restarts after movement or instability. Keep the app visible for both endpoint captures.
+3. Select a mode in the dashboard menu. Hold the pressure vent clear of hands and clothing, keep the device still at A, then tap **Set Reference Point**. Movement restarts the window. A brief GPS gap can be tolerated. Keep the app visible for both endpoint captures.
 4. Move to B. Use the same orientation and sensor height above the surface, or use the height inputs. Let pressure equalize. Tap **Measure Elevation**. The large result is then the ground rise from A to B. Positive is uphill. Altitudes at A and B refer to the phone. A new B can reuse the same A.
-5. In **Precision**, use at least three captures of B. Inspect repeat SD. Optionally return to exactly A at the original sensor height, then tap **Return to A**. Closure corrects the most recent B for an assumed linear drift. Large closure is a reason to repeat the survey.
+5. In **Precision**, use at least three captures of B. Inspect repeat SD. Optionally return to exactly A at the original sensor height, then tap **Return to A**. Closure estimates linear drift for the most recent B. A failed GPS closure check leaves that rise uncorrected. Large closure is a reason to repeat the survey.
 6. Choose **Save Measurement**. **Export** during a session saves and ends it. With no active session it opens the latest record. History allows renaming, notes, comparison, graph review, export and deletion. Reset discards the open recording after confirmation and starts a fresh relative zero. It preserves absolute calibration.
 
 ### Other modes

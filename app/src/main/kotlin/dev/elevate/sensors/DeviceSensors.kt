@@ -23,6 +23,7 @@ class DeviceSensors(context: Context, private val receive: (Raw) -> Unit) : Sens
         TYPE_STEP_COUNTER to "Steps"
     )
     private val inventory = names.mapValues { manager.getDefaultSensor(it.key) }
+    val hasPressure = inventory[TYPE_PRESSURE] != null
     val available = names.filterKeys { inventory[it] != null }.values.joinToString()
     val proximityLimit get() = inventory[TYPE_PROXIMITY]?.maximumRange?.toDouble()
     private val readings = mutableMapOf<Int, ArrayDeque<Raw>>()
@@ -38,6 +39,11 @@ class DeviceSensors(context: Context, private val receive: (Raw) -> Unit) : Sens
     }
     fun start(settings: Settings, slow: Boolean, steps: Boolean) {
         stop()
+        val motionHz = when {
+            slow -> 10
+            !hasPressure && settings.mode != Mode.TRACK -> minOf(20,settings.profile.hz)
+            else -> settings.profile.hz
+        }
         for ((type, sensor) in inventory) {
             if (sensor == null || (!steps && type in listOf(TYPE_STEP_COUNTER, TYPE_STEP_DETECTOR))) continue
             if (type == TYPE_GAME_ROTATION_VECTOR && inventory[TYPE_ROTATION_VECTOR] != null) continue
@@ -45,7 +51,7 @@ class DeviceSensors(context: Context, private val receive: (Raw) -> Unit) : Sens
                 TYPE_PRESSURE -> maxOf(settings.pressureMs, if (slow) 500 else 0) * 1000
                 TYPE_AMBIENT_TEMPERATURE, TYPE_RELATIVE_HUMIDITY, TYPE_PROXIMITY -> 1_000_000
                 TYPE_MAGNETIC_FIELD -> 100_000
-                else -> 1_000_000 / (if (slow) 10 else settings.profile.hz)
+                else -> 1_000_000 / motionHz
             }
             if (!runCatching { manager.registerListener(this, sensor, delayUs) }.getOrDefault(false)) statuses[type] = -1
         }

@@ -116,7 +116,7 @@ private fun Glyph(index: Int) {
 }
 
 @Composable
-fun Elevate(vm: FieldModel, permissions: (Boolean)->Unit) {
+fun Elevate(vm: FieldModel, gpsPermission: ()->Unit, permissions: (Boolean)->Unit) {
     val state by vm.live.collectAsStateWithLifecycle()
     val records by vm.sessions.collectAsStateWithLifecycle()
     val refs by vm.references.collectAsStateWithLifecycle()
@@ -168,7 +168,7 @@ fun Elevate(vm: FieldModel, permissions: (Boolean)->Unit) {
                     Box(Modifier.widthIn(max=720.dp).fillMaxSize()) {
                         key(page,detail) {
                             when (page) {
-                                0 -> Dashboard(state,vm,{page=5},{page=4},{
+                                0 -> Dashboard(state,vm,gpsPermission,{page=5},{page=4},{
                                     val id = if (state.session != null) recorder.save() else records.firstOrNull()?.id
                                     if (id != null) { page=3;detail=id;exporting=true }
                                     else recorder.message("Save a measurement before exporting.")

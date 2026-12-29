@@ -11,18 +11,28 @@ data class Endpoint(
     val ns: Long, val utc: Long, val pressure: Double?, val kelvin: Double, val fix: Fix?,
     val absolute: Altitude?, val fused: Double?, val sd: Double, val sigma: Double,
     val duration: Double, val samples: Int, val motionChecked: Boolean,
-    val warning: Boolean, val drift: Double
+    val warning: Boolean, val drift: Double, val rejected: Int = 0, val shift: Double? = null
 )
 
 /** A window must be consecutive. A rejected sample restarts it. */
 class Window(private val seconds: Int) {
     private val rows = ArrayList<Frame>()
+    private val gps = GnssWindow(seconds)
+    val fixes get() = gps.count
+    val guidance get() = gps.message
     var progress = 0.0
         private set
     fun push(f: Frame): Endpoint? {
+        if (f.hpa == null) {
+            rows.clear()
+            val endpoint = gps.push(f)
+            progress = gps.progress
+            return endpoint
+        }
+        gps.reset()
         val prev = rows.lastOrNull()
         if (!f.stable || f.z == null || f.motion.covered == true ||
-            (prev != null && (f.ns.since(prev.ns) > 1.3 || (f.hpa == null) != (prev.hpa == null)))) {
+            (prev != null && (f.ns.since(prev.ns) > 1.3))) {
             rows.clear()
             progress = 0.0
             return null
@@ -35,7 +45,6 @@ class Window(private val seconds: Int) {
         val fixes = rows.mapNotNull { it.fix }.filter { it.horizontalGood }.distinctBy { it.ns }
         val best = fixes.minByOrNull { it.hAcc!! }
         val good = fixes.filter { it.good }
-        if (f.hpa == null && good.size < 2) return null
         val fix = (good.minByOrNull { it.noise } ?: best)?.let { ref ->
             if (good.isEmpty()) ref else ref.copy(ellipsoid = good.map { it.ellipsoid!! }.average())
         }
@@ -84,22 +93,42 @@ data class Result(
     val a: Endpoint, val b: Endpoint, val rise: Double, val sigma: Double,
     val confidence: String, val slope: Slope?, val seconds: Double, val correction: Double,
     val closure: Double? = null, val back: Endpoint? = null, val closureSigma: Double? = null,
-    val pressureBased: Boolean
+    val pressureBased: Boolean, val explanation: String? = null
 )
 
 object Survey {
+    private fun gpsAssessment(points: List<Endpoint>, rise: Double, sigma: Double, closureFailed: Boolean): Pair<String,String> {
+        val ratio = abs(rise)/sigma
+        return when {
+            closureFailed -> "Poor" to "Return to A disagrees with the reference. No correction applied. Repeat in open sky."
+            points.any { it.warning || it.sigma > 8 } || sigma > 10 ->
+                "Poor" to "GPS drift or high uncertainty. Move away from walls and trees and repeat both points."
+            ratio <= 1.96 -> "Poor" to "The estimated 95% interval includes zero. GPS cannot resolve the direction. Try a longer window or a larger rise."
+            points.any { !it.motionChecked } -> "Moderate" to "Direction resolved, but stationary motion could not be verified."
+            points.any { it.samples < 10 || it.duration < 14.8 || (it.fix?.hAcc ?: 99.0) > 10 } ->
+                "Moderate" to "Direction resolved. Use Precision mode and open sky for a stronger check."
+            ratio < 3 || sigma > 5 -> "Moderate" to "Direction resolved. Repeat at B or return to A to check drift."
+            else -> "Good" to "Rise exceeds three estimated standard deviations with consistent fixes. Local GPS bias can remain."
+        }
+    }
+
     fun measure(a: Endpoint,b: Endpoint,s: Settings,back: Endpoint? = null): Result? {
         val elapsed = b.ns.since(a.ns)
         if (elapsed <= 0) return null
         val pressure = a.pressure != null && b.pressure != null
         fun delta(end: Endpoint): Double? = if (pressure && end.pressure != null)
             Atmosphere.height(a.pressure,end.pressure,(a.kelvin+end.kelvin)/2)
-        else if (!pressure && a.fix?.good == true && end.fix?.good == true)
-            end.fix.ellipsoid!! - a.fix.ellipsoid!! else null
+        else if (!pressure && a.fix?.ellipsoid != null && end.fix?.ellipsoid != null &&
+            (a.pressure == null || a.fix.good) && (end.pressure == null || end.fix.good))
+            end.fix.ellipsoid - a.fix.ellipsoid else null
         val raw = delta(b) ?: return null
         val closure = back?.let { delta(it) ?: return null }
         if (back != null && back.ns <= b.ns) return null
-        val fraction = if (back != null) elapsed/back.ns.since(a.ns) else 0.0
+        // Never use pressure precision as the error of a location-only observation.
+        fun uncertainty(e: Endpoint) = if (pressure || e.pressure == null) e.sigma else e.fix!!.noise
+        val closureSigma = back?.let { hypot(uncertainty(a),uncertainty(it)) }
+        val closureFailed = !pressure && closure != null && abs(closure) > 2.5*closureSigma!!
+        val fraction = if (back != null && !closureFailed) elapsed/back.ns.since(a.ns) else 0.0
         val correction = when {
             closure != null -> fraction*closure
             pressure && elapsed > 90 -> (b.drift-a.drift).coerceIn(-elapsed/300,elapsed/300)
@@ -107,9 +136,8 @@ object Survey {
         }
         val rise = raw - correction + s.heightA - s.heightB
         val drift = if (pressure) Quality.driftSigma(elapsed) else 0.0
-        val base = if (pressure) hypot(a.sigma,b.sigma) else hypot(a.fix!!.noise,b.fix!!.noise)
+        val base = hypot(uncertainty(a),uncertainty(b))
         val extra = if (pressure) hypot(drift,abs(raw)*(if (s.temperatureC != null) 0.02 else 0.05)) else 0.0
-        val closureSigma = back?.let { hypot(a.sigma,it.sigma) }
         val disturbance = a.warning || b.warning || back?.warning == true || abs(closure ?: 0.0) > 0.8
         val sigma = hypot(hypot(base,extra),hypot((closureSigma ?: 0.0)*fraction,
             hypot(abs(closure ?: 0.0)*0.25,if (disturbance && pressure) 0.6 else 0.05)))
@@ -119,8 +147,9 @@ object Survey {
                 slope(rise,sigma,distance(a.fix,b.fix),hypot(a.fix.hAcc!!,b.fix.hAcc!!))
             else -> null
         }
-        return Result(a,b,rise,sigma,Quality.classify(sigma,true,disturbance,pressure,
+        val gps = if (pressure) null else gpsAssessment(listOfNotNull(a,b,back),rise,sigma,closureFailed)
+        return Result(a,b,rise,sigma,gps?.first ?: Quality.classify(sigma,true,disturbance,true,
             a.motionChecked && b.motionChecked,min(a.duration,b.duration),b.fix),
-            line,elapsed,correction,closure,back,closureSigma,pressure)
+            line,elapsed,correction,closure,back,closureSigma,pressure,gps?.second)
     }
 }

@@ -34,8 +34,8 @@ data class Fix(
     val bearing: Double? = null, val msl: Double? = null, val mslAcc: Double? = null,
     val used: Int? = null, val cn0: Double? = null
 ) {
-    val horizontalGood get() = hAcc != null && hAcc > 0 && hAcc <= 35
-    val good get() = horizontalGood && ellipsoid != null && vAcc != null && vAcc > 0 && vAcc <= 20 &&
+    val horizontalGood get() = lat in -90.0..90.0 && lon in -180.0..180.0 && hAcc != null && hAcc > 0 && hAcc <= 35
+    val good get() = horizontalGood && ellipsoid != null && ellipsoid.isFinite() && vAcc != null && vAcc > 0 && vAcc <= 20 &&
         (source != "gps" || ((used ?: 4) >= 4 && (cn0 ?: 25.0) >= 16))
     val noise get() = max(vAcc ?: 50.0, 2.0) * (if ((cn0 ?: 30.0) < 23) 1.6 else 1.0)
 }

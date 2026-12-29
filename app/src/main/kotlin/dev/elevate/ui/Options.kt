@@ -49,14 +49,18 @@ internal fun Options(s: Live,rec: Recorder,permissions: (Boolean)->Unit,done: ()
             Panel("Sampling") {
                 Choices(Profile.entries.map { it.label },profile) { profile=it }
                 val p = Profile.entries[profile]
-                Hint("Motion up to ${p.hz} Hz · GNSS every ${p.locationMs/1000} s. Rates depend on hardware.")
+                val hz = if (rec.gpsOnly && old.mode != Mode.TRACK) minOf(20,p.hz) else p.hz
+                Hint("Motion up to $hz Hz · GNSS every ${p.locationMs/1000} s. Rates depend on hardware.")
                 Text("Averaging period")
                 val periods = listOf(5,10,15,20,25,30)
                 Choices(periods.map { "$it s" },periods.indexOf(seconds)) { seconds=periods[it] }
                 Hint("Precision mode uses at least 20 seconds.")
-                Text("Pressure interval")
-                val ms = listOf(50,100,200,500,1000)
-                Choices(ms.map { "$it ms" },ms.indexOf(period)) { period=ms[it] }
+                if (rec.gpsOnly) Hint("GPS capture requests a fresh fix each second. Outside capture the selected profile applies.")
+                else {
+                    Text("Pressure interval")
+                    val ms = listOf(50,100,200,500,1000)
+                    Choices(ms.map { "$it ms" },ms.indexOf(period)) { period=ms[it] }
+                }
             }
             Panel("Measurement inputs") {
                 Hint("Use the same phone height at both points or enter both values. Leave both at zero for equal heights.")

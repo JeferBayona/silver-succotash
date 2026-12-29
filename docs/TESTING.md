@@ -19,12 +19,23 @@ The initial slow-climb regression produced 0.652 m RMSE. A pressure trend guard 
 
 Full coverage in these simplified runs may indicate conservative estimates. Time-adjacent errors are correlated. The small repeat SD is conditional on identical simulated geometry and linear weather drift. It gives no basis for claiming centimetre accuracy on a device.
 
+## GPS-only comparison in version 1.1
+
+GnssTest compares the new estimator with the arithmetic mean on the same simulated fixes. The 300 deterministic trials have an 18 m true rise, a 20 s target per endpoint, independent 1 m SD site offsets, temporally correlated noise (coefficient 0.6), mixed reported accuracy (2.8 and 10 m) and a ±38 m spike at each endpoint in half the trials. The comparison isolates the estimator. It does not measure the old app end to end.
+
+| Estimator | Mean absolute error | Root mean square error |
+| --- | ---: | ---: |
+| Equal-weight mean | 3.06 m | 3.79 m |
+| Robust weighted estimate | 1.90 m | 2.38 m |
+
+Both points finished in the target span in 257 of 300 trials. The model's nominal 95% range covered 299 of 300 simulated rises. This high coverage suggests conservative uncertainty for these inputs. There is no implied field coverage or accuracy guarantee. No real battery measurements were performed. Further tests cover weak fixes, abrupt spikes, duplicate providers, short and long gaps, motion, stationarity, failed closure and unresolved changes.
+
 ## Android verification
 
 LocalIntegrationTest exercises Android runtime behavior with Robolectric. DeviceTest is an Android instrumentation suite for dashboard navigation, configuration, permissions in the installed manifest and activity recreation. Run connectedDebugAndroidTest against a fresh test install to avoid touching the mode on a personal field session. For raw hardware, operating-system throttling and field checks see [the field procedure](FIELD_VALIDATION.md).
 
 ## Verification in this workspace
 
-The JVM suite ran 16 tests. All passed. The Android integration suite ran two tests with Robolectric on API 37. Both passed. The launch test checks that the activity installs a content view. The export test uses a synthetic location and pressure, then checks Room round trips, tracing, metadata edits, deletion, CSV contents, JSON decoding and GPX/KML parsing. XML parsing does not constitute validation against a full geospatial schema.
+The JVM suite ran 23 tests. All passed. The Android integration suite ran two tests with Robolectric on API 37. Both passed. The launch test checks that the activity installs a content view. The export test uses a synthetic location and pressure, then checks Room round trips, tracing, metadata edits, deletion, CSV contents, JSON decoding and GPX/KML parsing. XML parsing does not constitute validation against a full geospatial schema.
 
 The device test APK was compiled separately. No physical device or emulator was connected to ADB, so on-device tests were not executed. Sensor accuracy, air-flow sensitivity, GNSS availability and datum conversion on an actual device, screen-off continuity, battery consumption, OS permission interactions and the share sheet require device trials.

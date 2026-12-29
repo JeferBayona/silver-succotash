@@ -9,7 +9,7 @@ import kotlin.math.*
 class FusionEngine(proximityLimit: Double? = null) {
     private val motion = MotionProcessor(proximityLimit)
     private val pressure = PressureFilter()
-    private val filter = VerticalFilter()
+    private var filter = VerticalFilter()
     private var air: Double? = null
     private var humidity: Double? = null
     private var lastTick = -1L
@@ -19,12 +19,25 @@ class FusionEngine(proximityLimit: Double? = null) {
     private var gpsOrigin: Double? = null
     private var gpsNoise = 0.0
     private var lastFix: Fix? = null
+    private var gpsRejected = false
     private var gpsTime = -10_000_000_000L
     private var pTime = gpsTime
     private var rejected = gpsTime
     private var start = -1L
     private var lastObservation = gpsTime
     private var altitudeAnchor: Calibration? = null
+
+    /** A freshly observed reference replaces a noisy startup fix, preserving its error. */
+    fun setGpsReference(height: Double, sigma: Double) {
+        require(height.isFinite() && sigma.isFinite() && sigma > 0)
+        gpsOrigin = height
+        gpsNoise = sigma
+        filter = VerticalFilter()
+        gpsRejected = false
+        lastObservation = lastTick
+        anchorP = null
+        start = lastTick
+    }
 
     fun accept(r: Raw) {
         when (r.type) {
@@ -36,7 +49,7 @@ class FusionEngine(proximityLimit: Double? = null) {
     }
     fun accept(f: Fix) {
         val old = lastFix
-        if (old != null && (f.ns <= old.ns || (f.ns.since(old.ns) < 0.7 &&
+        if (old != null && (f.ns < old.ns || (f.ns.since(old.ns) < 0.8 &&
             old.good && (!f.good || f.noise >= old.noise)))) return
         lastFix = f
     }
@@ -83,7 +96,8 @@ class FusionEngine(proximityLimit: Double? = null) {
             gpsTime = sat.ns
             val obsNoise = hypot(sat.noise,gpsNoise) * (if (p != null) 2.5 else 1.0)
             filter.satellite(sat.ellipsoid!! - gpsOrigin!!, obsNoise)
-            if (filter.gnssGain > 0) lastObservation = ns
+            gpsRejected = filter.gnssGain == 0.0
+            if (!gpsRejected) lastObservation = ns
             if (p != null && !burst && filter.gnssGain > 0) {
                 val obs = sat.absolute()!!
                 val old = altitudeAnchor
@@ -111,7 +125,9 @@ class FusionEngine(proximityLimit: Double? = null) {
             p == null && sat == null -> "No usable pressure or vertical fix."
             m.shock -> "Sudden motion. Set the phone down."
             m.covered == true -> "Phone covered. Check the pressure port."
-            p == null -> "GNSS only. Small height changes are unresolved."
+            p == null && sat != null && (sat.noise > 8 || sat.hAcc!! > 15) ->
+                "Weak GPS fix. Move away from buildings and trees and wait for a clearer signal."
+            p == null && sat != null && gpsRejected -> "GPS height jump rejected. Waiting for another fix."
             m.still == true && !stableP && (pressureSd ?: 0.0) > 0.08 ->
                 "Pressure changing while still. Check ventilation, doors or lift motion."
             calibration != null && abs(utc - calibration.utc) > 3_600_000 -> "Check the age of the absolute pressure reference."

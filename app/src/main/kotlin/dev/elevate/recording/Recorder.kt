@@ -27,7 +27,8 @@ data class Live(
     val results: List<Result> = emptyList(), val totals: Totals = Totals(),
     val hardware: List<SensorInfo> = emptyList(), val sky: List<Satellite> = emptyList(),
     val battery: Int? = null, val usedPercent: Int? = null, val message: String = "",
-    val calibration: Calibration? = null, val initialized: Boolean = false
+    val calibration: Calibration? = null, val initialized: Boolean = false,
+    val gpsCount: Int = 0, val captureHint: String = ""
 )
 
 /** Accessed on main. Ordered, compressed Room writes run off the sensor callback thread. */
@@ -56,6 +57,9 @@ class Recorder(private val context: Context, val db: Records) {
     private var tickJob: Job? = null
     private var slow = false
     private var readySince = 0L
+    private var diagnosticTime = -1L
+    private var batteryTime = -1L
+    private var locationRate: Long? = null
     private val battery = context.getSystemService(BatteryManager::class.java)
     private val sensors = DeviceSensors(context) {
         engine.accept(it)
@@ -69,6 +73,15 @@ class Recorder(private val context: Context, val db: Records) {
         if (recording()) fixes += it
     }
     fun canLocate() = position.permitted()
+    val gpsOnly get() = !sensors.hasPressure
+
+    private fun updateRate() {
+        val ms = if (!s.settings.gps || !canLocate()) null
+            else if (s.capture != null && s.frame?.hpa == null) 1000L else s.settings.profile.locationMs
+        if (ms == locationRate) return
+        if (ms != null) position.start(ms) else position.stop()
+        locationRate = ms
+    }
     private fun recording() = s.session != null && !s.paused
     private fun steps() = Build.VERSION.SDK_INT < 29 ||
         context.checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED
@@ -125,18 +138,23 @@ class Recorder(private val context: Context, val db: Records) {
         tickJob = null
         sensors.stop()
         position.stop()
-        if (!s.initialized || (!visible && (!s.tracking || s.paused))) {
+        locationRate = null
+        if (!s.initialized || s.paused || (!visible && !s.tracking)) {
             if (recording()) flush()
             return
         }
         slow = false
         readySince = 0
         sensors.start(s.settings,false,steps())
-        if (s.settings.gps) position.start(s.settings.profile.locationMs)
+        updateRate()
         tickJob = scope.launch {
             while (isActive) {
                 tick()
-                delay(if (slow) 400 else 100)
+                delay(when {
+                    slow -> 400L
+                    gpsOnly && !s.tracking -> 200L
+                    else -> 100L
+                })
             }
         }
     }
@@ -160,20 +178,27 @@ class Recorder(private val context: Context, val db: Records) {
         if (s.capture != null) {
             val ep = window?.push(f)
             if (ep != null) {
+                val reference = s.capture == Capture.A && ep.pressure == null
                 finishPoint(ep,f)
-                row = f.copy(z=f.z?.minus(baseline),baro=f.baro?.minus(zeroBaro))
+                row = if (reference) f.copy(z=0.0,sigma=ep.sigma,absolute=ep.absolute)
+                    else f.copy(z=f.z?.minus(baseline),baro=f.baro?.minus(zeroBaro))
             }
         }
+        val diagnostic = visible && (diagnosticTime < 0 || t.since(diagnosticTime) >= 1)
+        if (diagnostic) diagnosticTime = t
+        val pollBattery = batteryTime < 0 || t.since(batteryTime) >= 15
+        if (pollBattery) batteryTime = t
         val sample = graph.isEmpty() || t.since(graph.last().ns) >= 0.38
         if (sample) {
             graph += row
             if (graph.size > 900) graph.removeFirst()
         }
-        val level = if (sample) battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 } else s.battery
+        val level = if (pollBattery) battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 } else s.battery
         s = s.copy(frame = row,graph = if (sample) graph.toList() else s.graph,
-            hardware = if (sample) sensors.report() else s.hardware, sky = position.sky, battery = level,
+            hardware = if (diagnostic) sensors.report() else s.hardware, sky = position.sky, battery = level,
             usedPercent = charge?.let { start -> level?.let { start-it } },
-            totals = track.totals, progress = window?.progress ?: 0.0)
+            totals = track.totals, progress = window?.progress ?: 0.0,
+            gpsCount = window?.fixes ?: 0, captureHint = window?.guidance.orEmpty())
         if (recording() && t.since(flushTime) >= 5) flush()
     }
     private fun summary(saved: Boolean) = Summary(s.settings,sensors.available,s.calibration,
@@ -209,17 +234,22 @@ class Recorder(private val context: Context, val db: Records) {
         if (point == Capture.A && s.session == null) begin(false)
         if (s.session == null || (point != Capture.A && s.a == null)) return
         window = Window(s.settings.seconds)
-        s = s.copy(capture = point,progress = 0.0,message = "")
+        s = s.copy(capture = point,progress = 0.0,message = "",gpsCount=0,captureHint="")
+        updateRate()
     }
     fun cancelCapture() {
         window = null
         s = s.copy(capture = null,progress = 0.0)
-        if (s.a == null) reset()
+        if (s.a == null) reset() else updateRate()
     }
     private fun finishPoint(ep: Endpoint, f: Frame) {
         when (s.capture) {
             Capture.A -> {
-                baseline = ep.fused ?: 0.0
+                val reference = ep.fix?.ellipsoid
+                if (ep.pressure == null && reference != null) {
+                    engine.setGpsReference(reference,ep.sigma)
+                    baseline = 0.0
+                } else baseline = ep.fused ?: 0.0
                 zeroBaro = f.baro ?: 0.0
                 graph.clear()
                 s = s.copy(a = ep,message = "A locked. Move to B and settle.")
@@ -230,12 +260,13 @@ class Recorder(private val context: Context, val db: Records) {
                 val result = Survey.measure(s.a!!,b,s.settings,if (closing) ep else null)
                 if (result == null) message("No common height source. Restore the original sensor and retry.")
                 else s = s.copy(results = (if (closing) s.results.dropLast(1) else s.results) + result,
-                    message = if (closing) "Closure applied to the last B reading." else "Point B captured.")
+                    message = if (closing) "Return to A checked. Review closure below." else "Point B captured.")
             }
             null -> return
         }
         window = null
         s = s.copy(capture = null)
+        updateRate()
         flush()
     }
     fun startTrack(): Boolean {
@@ -261,7 +292,7 @@ class Recorder(private val context: Context, val db: Records) {
         if (s.capture != null) return null
         flush(true)
         s = s.copy(tracking = false,paused = false,session = null,message = "Saved in History.")
-        if (!visible) listen()
+        if (!visible || tickJob == null) listen()
         return id
     }
     fun reset() {
@@ -278,6 +309,8 @@ class Recorder(private val context: Context, val db: Records) {
         baseline = 0.0
         zeroBaro = 0.0
         charge = null
+        diagnosticTime = -1L
+        batteryTime = -1L
         track = Track()
         engine = FusionEngine(sensors.proximityLimit)
         s = Live(s.settings,calibration = s.calibration,initialized = s.initialized)
